@@ -60,10 +60,14 @@ $running = [bool](Get-Process -Name restic -ErrorAction SilentlyContinue)
 
 # ── Repo: snapshots + stats ────────────────────────────────────────────────
 $snaps = Get-ResticSnapshotsJson
-$stats = Get-ResticStatsJson -Mode 'raw-data'
-$repoStored = [double](prop $stats 'total_size' 0)
-$repoBlobs  = [long](prop $stats 'total_blob_count' 0)
-$snapCount  = $snaps.Count
+# Size from S3, not `restic stats` (which stalls on cold packs) - see Get-ZuruckRepoSize.
+$size      = Get-ZuruckRepoSize -Region $cfg.Region
+$snapCount = $snaps.Count
+function SizeOrUnknown($bytes) { if ($null -eq $bytes) { 'unknown' } else { Format-ZuruckBytes $bytes } }
+$repoStored = if ($size) { $size.StoredBytes } else { $null }
+$repoHot    = if ($size) { $size.HotBytes }    else { $null }
+$repoCold   = if ($size) { $size.ColdBytes }   else { $null }
+$repoObjs   = if ($size) { $size.ObjectCount } else { $null }
 
 # Normalize snapshots into flat records (oldest -> newest as restic returns).
 $rows = @(foreach ($s in $snaps) {
@@ -103,7 +107,7 @@ if ($Json) {
         }
         running         = $running
         latest          = if ($latest) { [pscustomobject]@{ short_id = $latest.ShortId; time = $latest.Time; age_seconds = [int]$latestAge } } else { $null }
-        repo            = [pscustomobject]@{ stored_bytes = $repoStored; blob_count = $repoBlobs; snapshot_count = $snapCount }
+        repo            = [pscustomobject]@{ stored_bytes = $repoStored; object_count = $repoObjs; hot_bytes = $repoHot; cold_bytes = $repoCold; snapshot_count = $snapCount }
         snapshots       = $rows
     } | ConvertTo-Json -Depth 6
     return
@@ -133,7 +137,7 @@ if (-not $Html) {
     } else {
         Write-Host ("  {0,-12} no snapshots found" -f 'Freshness:')
     }
-    Write-Host ("  {0,-12} {1} stored, {2} snapshots, {3} blobs" -f 'Repository:', (Format-ZuruckBytes $repoStored), $snapCount, $repoBlobs)
+    Write-Host ("  {0,-12} {1} in repo ({2} hot, {3} cold; excl. old versions), {4} snapshots" -f 'Repository:', (SizeOrUnknown $repoStored), (SizeOrUnknown $repoHot), (SizeOrUnknown $repoCold), $snapCount)
     Write-Host ""
     if ($snapCount -gt 0) {
         Write-Host "  Recent snapshots"
@@ -236,8 +240,8 @@ $html = @"
       <div class=repo>within ${Threshold}h window</div></div>
     <div class=card><div class=k>Schedule</div><div class=v>$(if ($schedLoaded) { 'Installed' } else { 'Off' })</div>
       <div class=repo>$schedDisp$lastResultDisp</div></div>
-    <div class=card><div class=k>Repo size</div><div class=v>$(Format-ZuruckBytes $repoStored)</div>
-      <div class=repo>$repoBlobs blobs</div></div>
+    <div class=card><div class=k>Repo size</div><div class=v>$(SizeOrUnknown $repoStored)</div>
+      <div class=repo>$(SizeOrUnknown $repoHot) hot · $(SizeOrUnknown $repoCold) cold</div></div>
     <div class=card><div class=k>Snapshots</div><div class=v>$snapCount</div>
       <div class=repo>$(if ($running) { 'backing up now' } else { 'idle' })</div></div>
   </div>
