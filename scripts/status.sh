@@ -134,6 +134,10 @@ SNAP_JSON="$(restic snapshots --json 2>/dev/null || echo '[]')"
 # so prefixes past 1000 objects are summed in full. Expects the canonical
 # s3:s3.<region>.amazonaws.com/<bucket>/<client> URL client-setup.sh writes;
 # other forms fail the listing and report "unknown".
+# Counts current objects only (the repository as restic sees it, like the old
+# `restic stats` figure). Noncurrent versions kept by the bucket's 90-day
+# noncurrent rule are billed storage, not repo content; clients have no
+# s3:ListBucketVersions, and the bucket-size CloudWatch alarm covers them.
 REPO_STORED=null; REPO_OBJECTS=null; REPO_HOT=null; REPO_COLD=null
 if command -v aws >/dev/null 2>&1 && [[ "$RESTIC_REPOSITORY" == s3:* ]]; then
   repo_body="${RESTIC_REPOSITORY#s3:}"; repo_host="${repo_body%%/*}"; repo_path="${repo_body#*/}"
@@ -282,7 +286,7 @@ if [[ "$MODE" == "terminal" ]]; then
   else
     printf "  %-12s no snapshots found\n" "Freshness:"
   fi
-  printf "  %-12s %s stored (%s hot, %s cold), %s snapshots\n" "Repository:" \
+  printf "  %-12s %s in repo (%s hot, %s cold; excl. old versions), %s snapshots\n" "Repository:" \
     "$(size_or_unknown "$REPO_STORED")" "$(size_or_unknown "$REPO_HOT")" "$(size_or_unknown "$REPO_COLD")" "$SNAP_COUNT"
   echo
   # Recent snapshots (newest first, up to 10)
