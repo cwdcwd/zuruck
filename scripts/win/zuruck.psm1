@@ -117,6 +117,34 @@ function Get-ResticStatsJson {
     try { return ConvertFrom-Json $line } catch { return $null }
 }
 
+# Repository size from an S3 listing of the client prefix (parallel to
+# status.sh). Not `restic stats`: it walks snapshot trees, which restic keeps in
+# data/ packs that age into Glacier by design, so it stalls once history is cold.
+# Counts current objects only (the repo as restic sees it); the aws CLI pages
+# list-objects-v2 itself. Returns $null if aws is missing, the repository is not
+# the canonical s3:<host>/<bucket>/<client> form setup.ps1 writes, or the call fails.
+function Get-ZuruckRepoSize {
+    param([string]$Repository = $env:RESTIC_REPOSITORY, [string]$Region = $env:AWS_DEFAULT_REGION)
+    if (-not (Get-Command aws -ErrorAction SilentlyContinue)) { return $null }
+    if ($Repository -notmatch '^s3:([^/]+)/([^/]+)/(.+?)/?$') { return $null }
+    $repoHost = $Matches[1]; $bucket = $Matches[2]; $prefix = "$($Matches[3])/"
+    if ($repoHost -match '^s3[.-]([a-z0-9-]+)\.amazonaws\.com$') { $Region = $Matches[1] }
+    if (-not $Region) { $Region = 'us-east-1' }
+    $raw = & aws s3api list-objects-v2 --bucket $bucket --prefix $prefix --region $Region `
+        --query 'Contents[].[StorageClass,Size]' --output text 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $n = 0; [long]$total = 0; [long]$hot = 0; [long]$cold = 0
+    foreach ($line in @($raw)) {
+        $f = "$line".Trim() -split '\s+'
+        if ($f.Count -ne 2) { continue }          # also skips "None" (empty prefix)
+        [long]$size = 0
+        if (-not [long]::TryParse($f[1], [ref]$size)) { continue }
+        $n++; $total += $size
+        if ($f[0] -eq 'GLACIER' -or $f[0] -eq 'DEEP_ARCHIVE') { $cold += $size } else { $hot += $size }
+    }
+    [pscustomobject]@{ ObjectCount = $n; StoredBytes = $total; HotBytes = $hot; ColdBytes = $cold }
+}
+
 # Run restic and stream its raw stdout bytes to a file (binary-safe; the PS
 # pipeline would re-encode text and corrupt binary). Errors go to the console;
 # throws on a non-zero exit. Cross-version (uses ProcessStartInfo.Arguments,
@@ -232,6 +260,6 @@ Export-ModuleMember -Function `
     Get-ZuruckRoot, Get-ZuruckConfigPath, Get-ZuruckSecretsDir, Get-ZuruckEntropyPath, `
     Initialize-ZuruckCrypto, Get-ZuruckEntropy, Protect-ZuruckSecret, Unprotect-ZuruckSecret, `
     Get-ZuruckConfig, Set-ZuruckEnvironment, Set-ZuruckAcl, `
-    Get-ResticSnapshotsJson, Get-ResticStatsJson, Invoke-ResticToFile, Invoke-ResticWithTimeout, `
+    Get-ResticSnapshotsJson, Get-ResticStatsJson, Get-ZuruckRepoSize, Invoke-ResticToFile, Invoke-ResticWithTimeout, `
     Format-ZuruckBytes, Format-ZuruckAge, ConvertFrom-ResticTime, Test-ZuruckElevated, `
     Get-ZuruckIngestConfigPath, Get-ZuruckIngestTokenPath, Send-ZuruckReport
