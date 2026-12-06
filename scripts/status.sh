@@ -126,11 +126,25 @@ fi
 # ── Repo: snapshots + stats (read-only) ────────────────────────────────────
 SNAP_JSON="$(restic snapshots --json 2>/dev/null || echo '[]')"
 [[ -z "$SNAP_JSON" ]] && SNAP_JSON='[]'
-STATS_JSON="$(restic stats --mode raw-data --json 2>/dev/null | grep -E '^\{' | tail -1 || true)"
-[[ -z "$STATS_JSON" ]] && STATS_JSON='{}'
+# Repo size comes from S3, not `restic stats`: stats walks snapshot trees, and
+# restic keeps trees in data/ packs that age into Glacier by design, so stats
+# stalls on retries once history goes cold. Listing the client prefix reads no
+# objects, works with the client's own credentials, and splits hot vs cold.
+REPO_STORED=null; REPO_OBJECTS=null; REPO_HOT=null; REPO_COLD=null
+if command -v aws >/dev/null 2>&1 && [[ "$RESTIC_REPOSITORY" == s3:* ]]; then
+  repo_body="${RESTIC_REPOSITORY#s3:}"; repo_host="${repo_body%%/*}"; repo_path="${repo_body#*/}"
+  s3_bucket="${repo_path%%/*}"; s3_prefix="${repo_path#*/}"; s3_prefix="${s3_prefix%/}/"
+  s3_region="${AWS_DEFAULT_REGION:-us-east-1}"
+  [[ "$repo_host" =~ ^s3[.-]([a-z0-9-]+)\.amazonaws\.com$ ]] && s3_region="${BASH_REMATCH[1]}"
+  if SIZES="$(aws s3api list-objects-v2 --bucket "$s3_bucket" --prefix "$s3_prefix" --region "$s3_region" \
+                --query 'Contents[].[StorageClass,Size]' --output text 2>/dev/null)"; then
+    read -r REPO_OBJECTS REPO_STORED REPO_HOT REPO_COLD < <(printf '%s\n' "$SIZES" | awk '
+      NF==2 { n++; t+=$2; if ($1=="GLACIER" || $1=="DEEP_ARCHIVE") c+=$2; else h+=$2 }
+      END { printf "%d %d %d %d\n", n, t, h, c }')
+  fi
+fi
+size_or_unknown() { [[ "$1" == null ]] && echo "unknown" || human "$1"; }
 
-REPO_STORED="$(printf '%s' "$STATS_JSON" | jq -r '.total_size // 0')"
-REPO_BLOBS="$(printf '%s' "$STATS_JSON" | jq -r '.total_blob_count // 0')"
 SNAP_COUNT="$(printf '%s' "$SNAP_JSON" | jq 'length')"
 
 # Per-snapshot rows (oldest→newest as restic returns): id, iso, tags, data_added, bytes_processed, files
@@ -186,7 +200,9 @@ build_json() {
     --arg latestiso "${LATEST_ISO:-}" \
     --argjson lateage "$(nn "${LATEST_AGE_SECS:-}")" \
     --argjson stored "$REPO_STORED" \
-    --argjson blobs "$REPO_BLOBS" \
+    --argjson objects "$REPO_OBJECTS" \
+    --argjson hot "$REPO_HOT" \
+    --argjson cold "$REPO_COLD" \
     --arg host "$(hostname)" \
     --arg client "$(zuruck_client_name)" \
     --arg schedkind "${SCHED_KIND:-}" \
@@ -213,7 +229,7 @@ build_json() {
       latest: (if $latestid=="" then null else { short_id: $latestid, time: $latestiso, age_seconds: $lateage } end),
       scopes: { user: scope($userlatest; $userage), root: scope($rootlatest; $rootage) },
       root_last_run: $rootrun,
-      repo: { stored_bytes: $stored, blob_count: $blobs, snapshot_count: (. | length) },
+      repo: { stored_bytes: $stored, object_count: $objects, hot_bytes: $hot, cold_bytes: $cold, snapshot_count: (. | length) },
       snapshots: [ .[] | {
         short_id, time, tags: (.tags // []),
         data_added: (.summary.data_added // 0),
@@ -262,7 +278,8 @@ if [[ "$MODE" == "terminal" ]]; then
   else
     printf "  %-12s no snapshots found\n" "Freshness:"
   fi
-  printf "  %-12s %s stored, %s snapshots, %s blobs\n" "Repository:" "$(human "$REPO_STORED")" "$SNAP_COUNT" "$REPO_BLOBS"
+  printf "  %-12s %s stored (%s hot, %s cold), %s snapshots\n" "Repository:" \
+    "$(size_or_unknown "$REPO_STORED")" "$(size_or_unknown "$REPO_HOT")" "$(size_or_unknown "$REPO_COLD")" "$SNAP_COUNT"
   echo
   # Recent snapshots (newest first, up to 10)
   if (( SNAP_COUNT > 0 )); then
@@ -382,8 +399,8 @@ cat > "$HTML_PATH" <<HTML
       <div class=repo>within ${THRESHOLD_HOURS}h window</div></div>
     <div class=card><div class=k>Schedule</div><div class=v>$( [[ "$SCHED_LOADED" == yes ]] && echo "Loaded" || echo "Off" )</div>
       <div class=repo>$( [[ -n "$SCHED_TIMES" ]] && echo "daily at ${SCHED_TIMES}" || { [[ -n "$EVERY_HOURS" ]] && echo "every ${EVERY_HOURS}h" || echo "—"; } )$( [[ "$SCHED_LAST_EXIT" =~ ^-?[0-9]+$ ]] && echo " · last exit ${SCHED_LAST_EXIT}" )</div></div>
-    <div class=card><div class=k>Repo size</div><div class=v>$(human "$REPO_STORED")</div>
-      <div class=repo>${REPO_BLOBS} blobs</div></div>
+    <div class=card><div class=k>Repo size</div><div class=v>$(size_or_unknown "$REPO_STORED")</div>
+      <div class=repo>$(size_or_unknown "$REPO_HOT") hot · $(size_or_unknown "$REPO_COLD") cold</div></div>
     <div class=card><div class=k>Snapshots</div><div class=v>${SNAP_COUNT}</div>
       <div class=repo>$( [[ "$RUNNING" == yes ]] && echo "backing up now" || echo "idle" )</div></div>
   </div>
