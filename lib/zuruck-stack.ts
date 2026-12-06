@@ -61,6 +61,7 @@ export class ZuruckStack extends cdk.Stack {
 
     const bucket = new BackupBucket(this, 'Bucket', {
       encryptionKey: kms.key,
+      clients: CLIENTS,
       objectLockRetentionDays: props?.objectLockRetentionDays,
     });
 
