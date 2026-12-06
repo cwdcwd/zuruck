@@ -47,23 +47,30 @@ describe('ZuruckStack', () => {
     });
   });
 
-  test('lifecycle rules transition to Glacier and Deep Archive', () => {
+  test.each(CLIENTS)('client $name archives only its restic data/ packs', (client) => {
     synth().hasResourceProperties('AWS::S3::Bucket', {
       LifecycleConfiguration: {
         Rules: Match.arrayWith([
           Match.objectLike({
+            Prefix: `${clientPrefix(client.name)}data/`,
             Transitions: Match.arrayWith([
               Match.objectLike({ StorageClass: 'GLACIER' }),
-            ]),
-          }),
-          Match.objectLike({
-            Transitions: Match.arrayWith([
               Match.objectLike({ StorageClass: 'DEEP_ARCHIVE' }),
             ]),
           }),
         ]),
       },
     });
+  });
+
+  test('no lifecycle rule archives restic metadata (config/keys/snapshots/index)', () => {
+    const buckets = synth().findResources('AWS::S3::Bucket');
+    const bucket = Object.values(buckets)[0] as { Properties: { LifecycleConfiguration: { Rules: Array<Record<string, unknown>> } } };
+    const archiving = bucket.Properties.LifecycleConfiguration.Rules.filter((r) => r.Transitions);
+    expect(archiving).toHaveLength(CLIENTS.length);
+    for (const r of archiving) {
+      expect(r.Prefix).toMatch(/^[^/]+\/data\/$/);
+    }
   });
 
   test.each(CLIENTS)('client $name S3 policy is scoped to its own prefix', (client) => {

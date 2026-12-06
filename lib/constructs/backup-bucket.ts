@@ -3,12 +3,19 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
+import { ClientConfig, clientPrefix } from '../config/clients';
 
 export interface BackupBucketProps {
   /**
    * The KMS key used for SSE-KMS encryption.
    */
   readonly encryptionKey: kms.Key;
+
+  /**
+   * Clients backing up to this bucket. Each gets its own archive lifecycle
+   * rule scoped to `{client}/data/` (S3 lifecycle filters take no wildcards).
+   */
+  readonly clients: ClientConfig[];
 
   /**
    * The number of days before transitioning objects to Glacier Flexible Retrieval.
@@ -90,22 +97,25 @@ export class BackupBucket extends Construct {
         ? s3.ObjectLockRetention.governance(cdk.Duration.days(objectLockDays))
         : undefined,
       lifecycleRules: [
-        {
+        // Archive ONLY restic pack files (`{client}/data/`). restic reads
+        // `config`, `keys/`, `snapshots/` and `index/` on every backup; once
+        // those reach Glacier every run fails with "The operation is not
+        // valid for the object's storage class". They are small, so keeping
+        // them in Standard costs little.
+        ...props.clients.map((client) => ({
+          id: `archive-${client.name}-data`,
+          prefix: `${clientPrefix(client.name)}data/`,
           transitions: [
             {
               storageClass: s3.StorageClass.GLACIER,
               transitionAfter: cdk.Duration.days(glacierDays),
             },
-          ],
-        },
-        {
-          transitions: [
             {
               storageClass: s3.StorageClass.DEEP_ARCHIVE,
               transitionAfter: cdk.Duration.days(deepArchiveDays),
             },
           ],
-        },
+        })),
         {
           expiredObjectDeleteMarker: true,
           noncurrentVersionExpiration: cdk.Duration.days(noncurrentDays),
