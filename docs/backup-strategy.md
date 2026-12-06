@@ -91,7 +91,10 @@ lock travels with the object across storage classes.
 
 ## Cold Storage Transitions
 
-S3 lifecycle rules automatically transition backup data through storage tiers:
+S3 lifecycle rules automatically transition backup data (each client's
+`data/` pack files) through storage tiers. The repository metadata restic reads
+on every run (`config`, `keys/`, `snapshots/`, `index/`) stays in S3 Standard,
+so scheduled backups keep working as history goes cold:
 
 ```
 S3 Standard (0-89 days)
@@ -120,6 +123,7 @@ Glacier Deep Archive (365+ days)
 
 - **Retrieval costs**: Restoring from Glacier incurs retrieval fees. Only restore when needed.
 - **Minimum storage duration**: Glacier Flexible Retrieval has a 90-day minimum; Deep Archive has a 180-day minimum. Deleting before the minimum incurs early deletion charges.
+- **What reads cold packs**: restic stores directory trees in `data/` packs too, so anything that walks old snapshots (`restore`, `dump`, `ls`, `stats`, `check --read-data`, `prune`) needs those packs staged first (`restore.sh stage`). `snapshots` does not; `backup` reads its parent snapshot's trees, which restic normally serves from its local cache. `status.sh` sizes the repo from an S3 listing (hot vs cold) for this reason.
 - **Restic compatibility**: Restic handles Glacier transitions transparently. When you run `restic restore`, restic will need to wait for Glacier retrieval. Use `aws s3 restore-object` to initiate retrieval before running `restic restore` on Glacier-tier data.
 
 ### Restoring from Glacier
