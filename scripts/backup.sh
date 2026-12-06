@@ -251,10 +251,11 @@ if $DO_FORGET && ! $DRY_RUN; then
   # The snapshot already succeeded by this point; don't let a retention/prune
   # hiccup (e.g. a lock we couldn't clear) mark the whole backup as failed.
   set +e
-  # --group-by tags: one timeline per tag across host spellings, so snapshots
-  # taken under an older hostname age out too (`root` snapshots stay separate).
+  # --group-by paths,tags: drop only `host` from restic's default host+paths
+  # grouping, so snapshots taken under an older hostname age out too, while
+  # each distinct path set (and `root` snapshots) keeps its own timeline.
   run_with_timeout "$MAX_RUNTIME_SECS" restic "${RESTIC_OPTS[@]}" forget \
-    --group-by tags \
+    --group-by paths,tags \
     --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" \
     --keep-monthly "$KEEP_MONTHLY" --keep-yearly "$KEEP_YEARLY" \
     --prune
