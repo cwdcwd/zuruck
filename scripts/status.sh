@@ -130,6 +130,10 @@ SNAP_JSON="$(restic snapshots --json 2>/dev/null || echo '[]')"
 # restic keeps trees in data/ packs that age into Glacier by design, so stats
 # stalls on retries once history goes cold. Listing the client prefix reads no
 # objects, works with the client's own credentials, and splits hot vs cold.
+# The aws CLI pages list-objects-v2 itself (only --no-paginate turns that off),
+# so prefixes past 1000 objects are summed in full. Expects the canonical
+# s3:s3.<region>.amazonaws.com/<bucket>/<client> URL client-setup.sh writes;
+# other forms fail the listing and report "unknown".
 REPO_STORED=null; REPO_OBJECTS=null; REPO_HOT=null; REPO_COLD=null
 if command -v aws >/dev/null 2>&1 && [[ "$RESTIC_REPOSITORY" == s3:* ]]; then
   repo_body="${RESTIC_REPOSITORY#s3:}"; repo_host="${repo_body%%/*}"; repo_path="${repo_body#*/}"
