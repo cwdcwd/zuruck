@@ -33,5 +33,16 @@ check 'aws failure -> null'    ($null -eq (Get-ZuruckRepoSize -Repository $repo)
 setAws @("STANDARD`t1")
 check 'non-canonical url -> null' ($null -eq (Get-ZuruckRepoSize -Repository 's3:s3.us-west-2.amazonaws.com/bucket-only'))
 
+setAws @("", "   ", "STANDARD", "GLACIER`tabc", "STANDARD`t99999999999999999999999", "a b c", "GLACIER`t5")
+$s = Get-ZuruckRepoSize -Repository $repo
+check 'skips blank/one-column/non-numeric/overflow rows' ($s.ObjectCount -eq 1 -and $s.ColdBytes -eq 5 -and $s.HotBytes -eq 0)
+
+check 'repo size json is null when unknown' (([pscustomobject]@{ stored_bytes = $null; object_count = $null } | ConvertTo-Json -Compress) -eq '{"stored_bytes":null,"object_count":null}')
+
+# No aws on PATH (the container has none): a fresh import drops the fake.
+Import-Module /w/zuruck.psm1 -Force
+check 'container has no aws'   ($null -eq (Get-Command aws -ErrorAction SilentlyContinue))
+check 'aws missing -> null'    ($null -eq (Get-ZuruckRepoSize -Repository $repo))
+
 "failed: $script:fail"
 exit $script:fail
