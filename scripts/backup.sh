@@ -78,6 +78,14 @@ done
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 : "${RESTIC_REPOSITORY:?RESTIC_REPOSITORY not set in $ENV_FILE}"
+
+# Pin the snapshot host. restic defaults to `hostname`, which on a Mac flips
+# with the network (Mac.lan, Foo.local, foo.lan …); each spelling became its
+# own retention group, so old snapshots were never forgotten. Default to the
+# client name (last path segment of the repository); override in the env file.
+_repo="${RESTIC_REPOSITORY%/}"
+RESTIC_HOST="${RESTIC_HOST:-${_repo##*/}}"
+[[ -n "$RESTIC_HOST" ]] || RESTIC_HOST="$(hostname -s)"
 export RESTIC_ENV_FILE="$ENV_FILE"   # so status.sh / report.sh read the same file
 
 # ── Report to the collector on every exit, success or failure ─────────────
@@ -195,7 +203,7 @@ done
 [[ ${#EXISTING[@]} -gt 0 ]] || { echo "ERROR: none of the requested paths exist." >&2; exit 1; }
 
 # ── Build restic args ─────────────────────────────────────────────────────
-ARGS=(backup "${EXISTING[@]}" --tag "$TAG" --exclude-caches --one-file-system)
+ARGS=(backup "${EXISTING[@]}" --host "$RESTIC_HOST" --tag "$TAG" --exclude-caches --one-file-system)
 [[ -n "$EXCLUDE_FILE" ]] && ARGS+=(--exclude-file "$EXCLUDE_FILE")
 $DRY_RUN && ARGS+=(--dry-run --verbose)
 
@@ -243,7 +251,10 @@ if $DO_FORGET && ! $DRY_RUN; then
   # The snapshot already succeeded by this point; don't let a retention/prune
   # hiccup (e.g. a lock we couldn't clear) mark the whole backup as failed.
   set +e
+  # --group-by tags: one timeline per tag across host spellings, so snapshots
+  # taken under an older hostname age out too (`root` snapshots stay separate).
   run_with_timeout "$MAX_RUNTIME_SECS" restic "${RESTIC_OPTS[@]}" forget \
+    --group-by tags \
     --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" \
     --keep-monthly "$KEEP_MONTHLY" --keep-yearly "$KEEP_YEARLY" \
     --prune
